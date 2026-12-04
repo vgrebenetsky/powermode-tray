@@ -1,5 +1,5 @@
 {
-  "app.name": "Power Mode Tray",
+  "app.name": "Power Mode Switch",
   "power.line": "Power: %s",
   "power.ac": "Plugged in",
   "power.dc": "On battery",
@@ -10,7 +10,6 @@
   "battery.unknown": "Battery: data unavailable",
   "plan.line": "Power Plan: %s",
   "plan.unknown": "unknown",
-  "mode.header": "Mode:",
   "mode.BestPerformance": "Best performance",
   "mode.Balanced": "Balanced",
   "mode.BestPowerEfficiency": "Best power efficiency",
@@ -19,11 +18,6 @@
   "desc.BestPerformance": "Prioritises performance; may increase power use and heat.",
   "desc.Balanced": "Balances performance and power consumption.",
   "desc.BestPowerEfficiency": "Extends battery life; may reduce performance.",
-  "rec.ac_ok": "Recommended when plugged in",
-  "rec.ac_suggest": "Recommended when plugged in: %s",
-  "rec.dc": "Choose a mode to suit your tasks",
-  "rec.dc_hint": "Battery tip: %s",
-  "rec.apply": "Apply recommendation",
   "policy.managed": "Managed by your organization",
   "api.unavailable": "Changing the mode is not available on this device",
   "menu.open_settings": "Open Windows settings",
@@ -47,5 +41,7 @@
   "notify.ac_forced": "The \"%s\" mode was applied according to your organization's policy.",
   "about.text": "%s\n\nVersion: %s\nPublisher: %s\nTechnical support: %s",
   "about.no_support": "Service Desk",
-  "help.text": "Power Mode Tray lets you quickly view and change the Windows 11 power mode.\n\nThe corporate power plan is never changed.\n\n• Best performance — %s\n• Balanced — %s\n• Best power efficiency — %s\n\nClick the tray icon to change the mode. Right-click it for settings, help and exit."
+  "help.text": "Power Mode Switch lets you quickly view and change the Windows 11 power mode.\n\nThe corporate power plan is never changed.\n\n• Best performance — %s\n• Balanced — %s\n• Best power efficiency — %s\n\nClick the tray icon to change the mode. Right-click it for settings, help and exit.",
+  "mode.recommended_suffix": " — recommended",
+  "err.access": "You do not have permission to change the power mode.\n\nThe Power Mode Switch service, which allows changing the mode without administrator rights, is not running on this computer. Please contact support."
 }

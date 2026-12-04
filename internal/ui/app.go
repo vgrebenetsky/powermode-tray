@@ -6,6 +6,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/vgrebenetsky/powermode-tray/internal/i18n"
 	"github.com/vgrebenetsky/powermode-tray/internal/logging"
 	"github.com/vgrebenetsky/powermode-tray/internal/power"
+	"github.com/vgrebenetsky/powermode-tray/internal/service"
 	"github.com/vgrebenetsky/powermode-tray/internal/winapi"
 )
 
@@ -44,7 +46,6 @@ const (
 	cmdNone = iota
 	cmdInfo
 	cmdHeader
-	cmdApplyRec
 	cmdOpenSettings
 	cmdHelp
 	cmdSupport
@@ -145,7 +146,7 @@ func Run(opts Options) int {
 // широкомовні повідомлення WM_POWERBROADCAST і TaskbarCreated.
 func (a *App) createWindow() error {
 	hInst, _, _ := winapi.ProcGetModuleHandleW.Call(0)
-	className := winapi.Str("PowerModeTray.Window")
+	className := winapi.Str("PowerModeSwitch.Window")
 	wc := winapi.WndClassEx{
 		LpfnWndProc:   syscall.NewCallback(wndProc),
 		HInstance:     syscall.Handle(hInst),
@@ -156,7 +157,7 @@ func (a *App) createWindow() error {
 		return fmt.Errorf("RegisterClassExW: %v", err)
 	}
 	h, _, err := winapi.ProcCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)),
-		uintptr(unsafe.Pointer(winapi.Str("Power Mode Tray"))), 0, 0, 0, 0, 0, 0, 0, hInst, 0)
+		uintptr(unsafe.Pointer(winapi.Str("Power Mode Switch"))), 0, 0, 0, 0, 0, 0, 0, hInst, 0)
 	if h == 0 {
 		return fmt.Errorf("CreateWindowExW: %v", err)
 	}
@@ -380,19 +381,36 @@ func (a *App) applyMode(m power.Mode, initiator string, interactive bool) bool {
 		a.log.Info("Спроба змінити режим: «%s» → «%s» (ініціатор: %s)", a.state.Mode.UkName(), m.UkName(), initiator)
 		winapi.SetCursorWait(true)
 		start := time.Now()
-		err := power.SetMode(m, ConfirmTimeout)
+		viaService, err := service.SetMode(m, ConfirmTimeout)
 		elapsed := time.Since(start).Milliseconds()
 		winapi.SetCursorWait(false)
 		a.refresh("")
+		how := "напряму"
+		if viaService {
+			how = "через службу"
+		}
 
 		if err == nil {
 			delete(a.unsupported, m)
-			a.log.Info("Режим «%s» застосовано та підтверджено повторним читанням за %d мс", m.UkName(), elapsed)
+			a.log.Info("Режим «%s» застосовано (%s) та підтверджено повторним читанням за %d мс", m.UkName(), how, elapsed)
 			return true
 		}
-		a.log.Error("Не вдалося змінити режим на «%s» за %d мс: %v", m.UkName(), elapsed, err)
-		if err == power.ErrPlanChanged {
+		a.log.Error("Не вдалося змінити режим на «%s» (%s) за %d мс: %v", m.UkName(), how, elapsed, err)
+		if errors.Is(err, power.ErrPlanChanged) {
 			a.log.Error("УВАГА: під час зміни режиму змінився активний Power Plan, необхідна перевірка")
+		}
+		if errors.Is(err, service.ErrPolicy) {
+			if interactive {
+				a.message(a.tr.T("err.policy"), winapi.MB_ICONINFORMATION)
+			}
+			return false
+		}
+		if !viaService && power.IsAccessDenied(err) {
+			a.log.Warning("Відмовлено в доступі. Стан служби: %s", service.QueryState().UkName())
+			if interactive {
+				a.message(a.tr.T("err.access"), winapi.MB_ICONWARNING)
+			}
+			return false
 		}
 		if power.IsUnsupported(err) {
 			a.unsupported[m] = true

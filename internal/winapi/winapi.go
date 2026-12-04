@@ -154,6 +154,7 @@ const (
 	TPM_BOTTOMALIGN = 0x0020
 	TPM_NONOTIFY    = 0x0080
 	TPM_RETURNCMD   = 0x0100
+	TPM_WORKAREA    = 0x10000
 )
 
 // Константи MessageBox.

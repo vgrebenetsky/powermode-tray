@@ -1,6 +1,6 @@
 // Пакет logging реалізує журналювання технічних подій із ротацією файлів.
 //
-// Шлях за замовчуванням: %LOCALAPPDATA%\PowerModeTray\Logs.
+// Шлях за замовчуванням: %LOCALAPPDATA%\PowerModeSwitch\Logs.
 // Ротація: до 5 файлів по 2 МБ (розділ 9.1 ТЗ).
 // Усі записи журналу ведуться українською мовою. Персональні дані, назви
 // програм і документів, облікові дані до журналу не записуються (розділ 9.2 ТЗ).
@@ -72,7 +72,7 @@ func DefaultDir() string {
 	if base == "" {
 		base = os.TempDir()
 	}
-	return filepath.Join(base, "PowerModeTray", "Logs")
+	return filepath.Join(base, "PowerModeSwitch", "Logs")
 }
 
 // New створює журнал. Якщо каталог недоступний, журнал працює «вхолосту»

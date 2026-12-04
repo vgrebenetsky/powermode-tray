@@ -3,8 +3,8 @@
 // Пакет config завантажує централізовану конфігурацію застосунку.
 //
 // Пріоритет джерел (розділ 8 ТЗ):
-//  1. корпоративна політика HKLM\Software\PowerModeTray;
-//  2. локальна конфігурація продукту HKCU\Software\PowerModeTray;
+//  1. корпоративна політика HKLM\Software\PowerModeSwitch;
+//  2. локальна конфігурація продукту HKCU\Software\PowerModeSwitch;
 //  3. вбудовані типові значення.
 //
 // Зміна конфігурації не потребує перекомпіляції: параметри перечитуються під час роботи.
@@ -19,7 +19,7 @@ import (
 )
 
 // RegistryPath — шлях до розділу параметрів у HKLM та HKCU.
-const RegistryPath = `Software\PowerModeTray`
+const RegistryPath = `Software\PowerModeSwitch`
 
 // Origin — джерело, з якого отримано значення параметра.
 type Origin int

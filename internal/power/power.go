@@ -189,6 +189,13 @@ func IsUnsupported(err error) bool {
 	return false
 }
 
+// IsAccessDenied повідомляє, чи відмовлено в доступі (код 5) — типово для обмежень політики
+// або недостатніх прав облікового запису.
+func IsAccessDenied(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Code == 5
+}
+
 // OverlayAPIAvailable перевіряє наявність потрібних функцій у powrprof.dll.
 func OverlayAPIAvailable() bool {
 	return winapi.ProcPowerSetActiveOverlayScheme.Find() == nil &&

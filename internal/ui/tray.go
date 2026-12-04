@@ -120,7 +120,11 @@ func (a *App) notify(title, text string, flags uint32) {
 // WM_CONTEXTMENU — права кнопка або Shift+F10.
 func (a *App) onTray(wParam, lParam uintptr) {
 	event := uint32(winapi.LoWord(lParam))
-	x, y := winapi.GetXParam(wParam), winapi.GetYParam(wParam)
+	// Для миші меню відкривається біля курсора; для клавіатури — біля піктограми.
+	var x, y int32
+	if event == winapi.NIN_KEYSELECT {
+		x, y = winapi.GetXParam(wParam), winapi.GetYParam(wParam)
+	}
 	switch event {
 	case winapi.NIN_SELECT, winapi.NIN_KEYSELECT:
 		// Windows інколи надсилає NIN_KEYSELECT двічі — ігноруємо дубль одразу після закриття меню.
@@ -149,10 +153,11 @@ func (a *App) trackMenu(menu uintptr, x, y int32) int {
 		winapi.ProcGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 		x, y = pt.X, pt.Y
 	}
+	// TPM_WORKAREA утримує меню в межах робочої області екрана, щоб текст не обрізався.
 	// Без SetForegroundWindow меню не закривається при клацанні поза ним.
 	winapi.ProcSetForegroundWindow.Call(uintptr(a.hwnd))
 	cmd, _, _ := winapi.ProcTrackPopupMenu.Call(menu,
-		winapi.TPM_RETURNCMD|winapi.TPM_NONOTIFY|winapi.TPM_RIGHTBUTTON|winapi.TPM_RIGHTALIGN|winapi.TPM_BOTTOMALIGN,
+		winapi.TPM_RETURNCMD|winapi.TPM_NONOTIFY|winapi.TPM_RIGHTBUTTON|winapi.TPM_RIGHTALIGN|winapi.TPM_BOTTOMALIGN|winapi.TPM_WORKAREA,
 		uintptr(x), uintptr(y), 0, uintptr(a.hwnd), 0)
 	winapi.ProcPostMessageW.Call(uintptr(a.hwnd), winapi.WM_NULL, 0, 0)
 	winapi.ProcDestroyMenu.Call(menu)
@@ -179,10 +184,9 @@ func (a *App) showMainMenu(x, y int32) {
 		return
 	}
 
-	// Заголовок (виділений жирним) та інформаційні рядки.
+	// Заголовок та інформаційні рядки.
 	// Інформаційні рядки залишаються активними, щоб зберегти достатню контрастність тексту.
 	appendItem(menu, winapi.MF_STRING, cmdHeader, tr.T("app.name"))
-	winapi.ProcSetMenuDefaultItem.Call(menu, cmdHeader, 0)
 	appendSeparator(menu)
 	appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("power.line", a.sourceName(st)))
 	if line := a.batteryLine(st); line != "" {
@@ -197,16 +201,23 @@ func (a *App) showMainMenu(x, y int32) {
 	}
 	appendSeparator(menu)
 
-	// Вибір режиму з однозначним виділенням активного.
+	// Вибір режиму. Активний режим позначено крапкою та виділено жирним шрифтом.
+	// Рекомендація показується прямо біля відповідного режиму, окремих рядків немає:
+	// від мережі — RecommendedACMode, від батареї — RecommendedDCMode.
 	if st.Mode == power.ModeUnknown {
 		appendItem(menu, winapi.MF_STRING, cmdSupport, tr.T("mode.Unknown"))
-	} else {
-		appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("mode.header"))
+	}
+	rec := a.cfg.RecommendedDCMode
+	if ac {
+		rec = a.cfg.RecommendedACMode
 	}
 	checked := -1
 	for i, m := range power.AllModes {
 		flags := uint32(winapi.MF_STRING)
 		label := a.modeName(m)
+		if m == rec && apiOK {
+			label += tr.T("mode.recommended_suffix")
+		}
 		if a.unsupported[m] {
 			label += tr.T("mode.unavailable_suffix")
 			flags |= winapi.MF_GRAYED
@@ -222,30 +233,16 @@ func (a *App) showMainMenu(x, y int32) {
 	if checked >= 0 {
 		winapi.ProcCheckMenuRadioItem.Call(menu, cmdModeBase, uintptr(cmdModeBase+len(power.AllModes)-1),
 			uintptr(cmdModeBase+checked), winapi.MF_BYCOMMAND)
+		winapi.ProcSetMenuDefaultItem.Call(menu, uintptr(cmdModeBase+checked), 0)
 	}
-	appendSeparator(menu)
 
-	// Рекомендація та стан політики.
+	// Пояснення, чому вибір заблоковано (лише за потреби).
 	switch {
 	case !apiOK:
+		appendSeparator(menu)
 		appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("api.unavailable"))
-	case ac:
-		rec := a.cfg.RecommendedACMode
-		if st.Mode == rec {
-			appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("rec.ac_ok"))
-		} else {
-			appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("rec.ac_suggest", a.modeName(rec)))
-			if allowed && !a.unsupported[rec] {
-				appendItem(menu, winapi.MF_STRING, cmdApplyRec, tr.T("rec.apply"))
-			}
-		}
-	default:
-		appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("rec.dc"))
-		if rec := a.cfg.RecommendedDCMode; st.Mode != rec {
-			appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("rec.dc_hint", a.modeName(rec)))
-		}
-	}
-	if apiOK && !allowed {
+	case !allowed:
+		appendSeparator(menu)
 		appendItem(menu, winapi.MF_STRING, cmdInfo, tr.T("policy.managed"))
 	}
 	appendSeparator(menu)
@@ -322,8 +319,6 @@ func (a *App) handleCommand(cmd int) {
 			return
 		}
 		a.applyMode(m, "користувач", true)
-	case cmd == cmdApplyRec:
-		a.applyMode(a.cfg.RecommendedACMode, "користувач (рекомендація)", true)
 	case cmd == cmdOpenSettings:
 		a.log.Info("Відкрито параметри живлення Windows")
 		if !winapi.ShellOpen("ms-settings:powersleep") {

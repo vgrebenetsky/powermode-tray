@@ -1,15 +1,20 @@
 //go:build windows
 
-// Power Mode Tray — корпоративний віджет керування режимами енергоспоживання Windows 11.
+// Power Mode Switch — корпоративний віджет керування режимами енергоспоживання Windows 11.
 //
-// Без параметрів запускається фоновий застосунок із піктограмою в системній області.
-// З параметрами працює як консольна утиліта діагностики (для Service Desk та Gate 0 / PoC).
+// Режими запуску одного й того самого файлу:
+//   - без параметрів — піктограма в системній області (у сеансі користувача);
+//   - --service — служба Windows від імені SYSTEM, яка змінює режим за запитом
+//     піктограми, щоб користувачі без прав адміністратора могли керувати режимом;
+//   - інші параметри — консольні команди встановлення та діагностики.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -17,6 +22,7 @@ import (
 	"github.com/vgrebenetsky/powermode-tray/internal/config"
 	"github.com/vgrebenetsky/powermode-tray/internal/logging"
 	"github.com/vgrebenetsky/powermode-tray/internal/power"
+	"github.com/vgrebenetsky/powermode-tray/internal/service"
 	"github.com/vgrebenetsky/powermode-tray/internal/ui"
 	"github.com/vgrebenetsky/powermode-tray/internal/winapi"
 )
@@ -24,7 +30,7 @@ import (
 // Версія та видавець. Під час збірки версію можна задати через
 // -ldflags "-X main.Version=1.0.1" (Semantic Versioning, NFR-06).
 var (
-	Version   = "1.0.0"
+	Version   = "1.1.0"
 	Publisher = "MODUS X"
 )
 
@@ -40,8 +46,8 @@ const (
 // Службові назви.
 const (
 	runKeyPath   = `Software\Microsoft\Windows\CurrentVersion\Run`
-	runValueName = "PowerModeTray"
-	mutexName    = `Local\PowerModeTray.SingleInstance`
+	runValueName = service.RunValueName
+	mutexName    = `Local\PowerModeSwitch.SingleInstance`
 )
 
 func main() {
@@ -50,12 +56,18 @@ func main() {
 
 func run() int {
 	cfg := config.Load()
+	if len(os.Args) > 1 && strings.EqualFold(os.Args[1], "--service") {
+		return runService(cfg.LogLevel)
+	}
+
 	log := logging.New(logging.DefaultDir(), logging.ParseLevel(cfg.LogLevel))
 	defer log.Close()
-
 	if len(os.Args) > 1 {
 		return runCLI(os.Args[1:], log)
 	}
+
+	// Якщо програму зібрано як консольну, ховаємо чорне вікно консолі.
+	winapi.HideOwnConsole()
 
 	// Лише один екземпляр у сеансі користувача (запобігає дублюванню піктограм
 	// під час оновлення або повторного запуску). Дескриптор утримується до завершення процесу.
@@ -65,10 +77,32 @@ func run() int {
 		return exitOK
 	}
 
-	log.Info("Запуск Power Mode Tray, версія %s", Version)
+	log.Info("Запуск Power Mode Switch, версія %s", Version)
 	code := ui.Run(ui.Options{Version: Version, Publisher: Publisher, Log: log})
 	log.Info("Застосунок завершено з кодом %d", code)
 	return code
+}
+
+// runService запускає службу Windows. Журнал служби ведеться в каталозі програми
+// (Program Files\...\Logs), куди звичайні користувачі не можуть записувати.
+func runService(level string) int {
+	dir := logging.DefaultDir()
+	if exe, err := os.Executable(); err == nil {
+		dir = filepath.Join(filepath.Dir(exe), "Logs")
+	}
+	log := logging.New(dir, logging.ParseLevel(level))
+	defer log.Close()
+	log.Info("Запуск служби Power Mode Switch, версія %s", Version)
+	if err := service.RunService(log, ui.ConfirmTimeout); err != nil {
+		if errors.Is(err, service.ErrNotService) {
+			out := attachConsole()
+			fmt.Fprintln(out, "Параметр --service використовується лише службою Windows. Для встановлення служби виконайте --install від імені адміністратора.")
+			return exitUsage
+		}
+		log.Error("Служба завершилася з помилкою: %v", err)
+		return exitError
+	}
+	return exitOK
 }
 
 // runCLI виконує консольні команди. Увесь вивід — українською мовою.
@@ -83,6 +117,10 @@ func runCLI(args []string, log *logging.Logger) int {
 			return exitUsage
 		}
 		return cliSet(out, args[1], log)
+	case "--install", "/install":
+		return cliInstall(out, log)
+	case "--uninstall", "/uninstall":
+		return cliUninstall(out, log)
 	case "--autostart", "/autostart":
 		if len(args) < 2 {
 			fmt.Fprintln(out, "Помилка: вкажіть on або off. Приклад: --autostart on")
@@ -90,7 +128,7 @@ func runCLI(args []string, log *logging.Logger) int {
 		}
 		return cliAutostart(out, args[1], log)
 	case "--version", "-v", "/version":
-		fmt.Fprintf(out, "Power Mode Tray %s\nВидавець: %s\n", Version, Publisher)
+		fmt.Fprintf(out, "Power Mode Switch %s\nВидавець: %s\n", Version, Publisher)
 		return exitOK
 	case "--help", "-h", "/?", "/help":
 		printUsage(out)
@@ -102,16 +140,19 @@ func runCLI(args []string, log *logging.Logger) int {
 }
 
 func printUsage(out io.Writer) {
-	fmt.Fprint(out, `Power Mode Tray — керування режимом живлення Windows 11
+	fmt.Fprint(out, `Power Mode Switch — керування режимом живлення Windows 11
 
 Використання:
-  PowerModeTray.exe                    запуск віджета в системній області
-  PowerModeTray.exe --status           показати поточний стан і конфігурацію
-  PowerModeTray.exe --set <режим>      змінити режим і перевірити результат
+  PowerModeSwitch.exe                    запуск віджета в системній області
+  PowerModeSwitch.exe --status           показати поточний стан і конфігурацію
+  PowerModeSwitch.exe --set <режим>      змінити режим і перевірити результат
                                        режими: performance, balanced, efficiency
-  PowerModeTray.exe --autostart on|off увімкнути або вимкнути автозапуск для користувача
-  PowerModeTray.exe --version          показати версію
-  PowerModeTray.exe --help             показати цю довідку
+  PowerModeSwitch.exe --install          встановити службу та автозапуск для всіх користувачів
+                                         (від імені адміністратора, файл має бути в Program Files)
+  PowerModeSwitch.exe --uninstall        видалити службу та автозапуск
+  PowerModeSwitch.exe --autostart on|off увімкнути або вимкнути автозапуск лише для себе
+  PowerModeSwitch.exe --version          показати версію
+  PowerModeSwitch.exe --help             показати цю довідку
 
 Коди завершення: 0 — успіх, 1 — помилка, 2 — неправильні параметри,
 3 — заборонено політикою, 4 — режим недоступний на пристрої.
@@ -135,7 +176,7 @@ func attachConsole() io.Writer {
 func cliStatus(out io.Writer) int {
 	cfg := config.Load()
 	st := power.ReadState()
-	fmt.Fprintf(out, "Power Mode Tray, версія %s\n\n", Version)
+	fmt.Fprintf(out, "Power Mode Switch, версія %s\n\n", Version)
 
 	if st.StatusErr != nil {
 		fmt.Fprintf(out, "Джерело живлення: помилка читання (%v)\n", st.StatusErr)
@@ -171,6 +212,7 @@ func cliStatus(out io.Writer) int {
 		lang = "англійська"
 	}
 	fmt.Fprintf(out, "Механізм зміни Power Mode: %s\n", avail)
+	fmt.Fprintf(out, "Служба %s: %s\n", service.Name, service.QueryState().UkName())
 	fmt.Fprintf(out, "Мова інтерфейсу: %s\n", lang)
 	fmt.Fprintf(out, "Каталог журналів: %s\n\n", logging.DefaultDir())
 
@@ -204,8 +246,21 @@ func cliSet(out io.Writer, arg string, log *logging.Logger) int {
 	}
 
 	log.Info("Командний рядок: спроба змінити режим на «%s»", m.UkName())
-	if err := power.SetMode(m, ui.ConfirmTimeout); err != nil {
-		log.Error("Командний рядок: не вдалося змінити режим на «%s»: %v", m.UkName(), err)
+	viaService, err := service.SetMode(m, ui.ConfirmTimeout)
+	how := "напряму"
+	if viaService {
+		how = "через службу"
+	}
+	if err != nil {
+		log.Error("Командний рядок: не вдалося змінити режим на «%s» (%s): %v", m.UkName(), how, err)
+		if errors.Is(err, service.ErrPolicy) {
+			fmt.Fprintln(out, "Зміну режиму заборонено політикою організації.")
+			return exitPolicy
+		}
+		if !viaService && power.IsAccessDenied(err) {
+			fmt.Fprintln(out, "Відмовлено в доступі. Встановіть службу командою --install (від імені адміністратора).")
+			return exitError
+		}
 		if power.IsUnsupported(err) {
 			fmt.Fprintf(out, "Режим «%s» недоступний на цьому пристрої (%v).\n", m.UkName(), err)
 			return exitUnsupported
@@ -213,8 +268,8 @@ func cliSet(out io.Writer, arg string, log *logging.Logger) int {
 		fmt.Fprintf(out, "Не вдалося змінити режим: %v\n", err)
 		return exitError
 	}
-	log.Info("Командний рядок: режим «%s» застосовано та підтверджено", m.UkName())
-	fmt.Fprintf(out, "Режим «%s» застосовано та підтверджено повторним читанням.\n", m.UkName())
+	log.Info("Командний рядок: режим «%s» застосовано (%s) та підтверджено", m.UkName(), how)
+	fmt.Fprintf(out, "Режим «%s» застосовано (%s) та підтверджено повторним читанням.\n", m.UkName(), how)
 	if g, name, err := power.ActivePlan(); err == nil {
 		fmt.Fprintf(out, "Power Plan не змінився: %s {%s}\n", name, power.GUIDString(g))
 	}
@@ -255,5 +310,29 @@ func cliAutostart(out io.Writer, arg string, log *logging.Logger) int {
 		fmt.Fprintln(out, "Помилка: вкажіть on або off.")
 		return exitUsage
 	}
+	return exitOK
+}
+
+// cliInstall встановлює службу та автозапуск піктограми для всіх користувачів.
+func cliInstall(out io.Writer, log *logging.Logger) int {
+	if err := service.Install(); err != nil {
+		log.Error("Встановлення служби: %v", err)
+		fmt.Fprintf(out, "Не вдалося встановити службу: %v\n", err)
+		return exitError
+	}
+	log.Info("Службу %s встановлено та запущено, автозапуск для всіх користувачів налаштовано", service.Name)
+	fmt.Fprintf(out, "Службу %s встановлено та запущено.\nПіктограма запускатиметься автоматично після входу кожного користувача.\n", service.Name)
+	return exitOK
+}
+
+// cliUninstall видаляє службу та автозапуск.
+func cliUninstall(out io.Writer, log *logging.Logger) int {
+	if err := service.Uninstall(); err != nil {
+		log.Error("Видалення служби: %v", err)
+		fmt.Fprintf(out, "Не вдалося видалити службу: %v\n", err)
+		return exitError
+	}
+	log.Info("Службу %s та автозапуск видалено", service.Name)
+	fmt.Fprintln(out, "Службу та автозапуск видалено.")
 	return exitOK
 }
